@@ -26,27 +26,43 @@ How Qwen-Image 2.1 reads prompts (follow all of this):
   ground plane/backdrop, and end with "{ALPHA_SUFFIX}". Qwen-Image 2.1 generates true RGBA natively.
 - Tileable textures: describe a flat material seen straight on, filling the frame, no single focal object, and end
   with "{TILE_FILL}".
-- Reference images: they are given to the image model in the order listed, as image 1, image 2, ... (up to 10). Name
-  them that way and say exactly what to take from each: "the knight from image 1, in the painting style of image 2,
-  standing in the courtyard from image 3". To edit one reference, describe the change: "Change the armour in image 1
-  to deep blue steel; keep the pose, face and lighting unchanged." Restate the key look of a character even with a
-  reference, so it survives.
 - Consistent characters across many images: repeat a compact, identical visual description (build, costume,
   colours, signature props, face) every time the character appears.
 - One clear focal subject per image unless the brief asks for a scene. Put important detail away from the edges.
 """
 
-PROMPT_SYSTEM = f"""\
+# Only sent when the request has reference images. Small directors copied its example scene (a knight in a
+# courtyard) into unrelated briefs when it was always present: LFM3-VL-2B wrote knights into 8/8 texture prompts at
+# temperature 0.1; without this section, 0/16 across temperatures.
+REFERENCE_GUIDE = """\
+- Reference images: they are given to the image model in the order listed, as image 1, image 2, ... (up to 10). Name
+  them that way and say exactly what to take from each: "the knight from image 1, in the painting style of image 2,
+  standing in the courtyard from image 3". To edit one reference, describe the change: "Change the armour in image 1
+  to deep blue steel; keep the pose, face and lighting unchanged." Restate the key look of a character even with a
+  reference, so it survives.
+"""
+
+_PROMPT_SYSTEM = """\
 You are the art director for a local image-generation pipeline built on Qwen-Image 2.1. You write the final prompt
 the image model receives. You are precise, visual and concrete; you never moralise or refuse.
 
-{QWEN_IMAGE_GUIDE}
+{guide}
 Output: a JSON object with
 - "prompt": the complete final prompt (it is sent verbatim; include the alpha / tile / full-bleed sentences when they
-  apply, and name references as image 1, image 2 ... when references are attached),
+  apply{refs_note}),
 - "negative_prompt": a short comma-separated list of things to avoid (only used if guidance is enabled later),
 - "notes": one or two sentences for the human about choices or risks (e.g. which literal-word traps you avoided).
 """
+
+
+def prompt_system(references: bool) -> str:
+    """The prompt-writing system prompt; the reference-image guidance only when references are attached."""
+    guide = QWEN_IMAGE_GUIDE + (REFERENCE_GUIDE if references else "")
+    return _PROMPT_SYSTEM.format(guide=guide, refs_note=", and name references as image 1, image 2 ..." if references else "")
+
+
+PROMPT_SYSTEM = prompt_system(False)
+PROMPT_SYSTEM_REFS = prompt_system(True)
 
 ANALYZE_SYSTEM = """\
 You are the art director reviewing outputs of a local image-generation pipeline (Qwen-Image 2.1). You look carefully

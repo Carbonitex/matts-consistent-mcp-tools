@@ -237,7 +237,7 @@ class ImageService(ServiceBase):
                 "Write the final Qwen-Image prompt now.",
             ]
             user = "\n\n".join(x for x in lines if x)
-            res = self.director(lambda d: d.chat(P.PROMPT_SYSTEM, user, images, schema=P.PROMPT_SCHEMA,
+            res = self.director(lambda d: d.chat(P.prompt_system(bool(ref_lines)), user, images, schema=P.PROMPT_SCHEMA,
                                                  reasoning=reasoning, temperature=0.7))
             prompt = res["prompt"].strip()
             if spec.get("alpha"):
@@ -444,7 +444,7 @@ class ImageService(ServiceBase):
                     "Write the final Qwen-Image prompt now.",
                 ]
                 images = [(f"image {n} ({label}):", data) for n, (label, data) in enumerate(refs, 1)]
-                res = self.director(lambda d: d.chat(P.PROMPT_SYSTEM, "\n\n".join(x for x in lines if x), images,
+                res = self.director(lambda d: d.chat(P.prompt_system(bool(refs)), "\n\n".join(x for x in lines if x), images,
                                                      schema=P.PROMPT_SCHEMA, temperature=VARY_TEMPERATURE[vary],
                                                      seed=random.randrange(2**31)))
                 p = res["prompt"].strip()
