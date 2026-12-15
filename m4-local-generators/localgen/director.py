@@ -1,8 +1,7 @@
-"""The director: a local vision LLM (Qwen3.8-Flash-Next GSQ-RCO, GGUF) served by llama.cpp's llama-server.
+"""The director: a local vision LLM (Qwen4-35B-A3B by default, GGUF) served by llama.cpp's llama-server.
 
-Shard 1 of the GGUF is loaded resident; shard 2 (the 29 GB per-layer n-gram table) stays memory-mapped on disk
-(--load-mode mmap --lazy-mode on), as the model card recommends. Images go in as data URLs through the
-OpenAI-compatible /v1/chat/completions endpoint, using the bundled mmproj vision projector.
+Images go in as data URLs through the OpenAI-compatible /v1/chat/completions endpoint, using the mmproj vision
+projector. Model, vision projector, speculative drafter and load flags all come from config (director_*).
 """
 
 from __future__ import annotations
@@ -77,8 +76,8 @@ class Director(Engine):
             raise EngineError(f"llama-server not found at {server}; build vendor/llama.cpp or set LOCALGEN_LLAMA_SERVER")
         if not f["model"]:
             raise EngineError(f"director model not downloaded: hf download {config.get('director_repo')} "
-                              f"--include '{config.get('director_quant')}/*'")
-        try:  # a server left over from a crashed daemon still holds the port (and ~50 GB)
+                              f"--include '*{config.get('director_quant')}*' --include '{config.get('director_mmproj')}'")
+        try:  # a server left over from a crashed daemon still holds the port (and its memory)
             httpx.get(self.base + "/health", timeout=1)
             raise EngineError(f"port {self.port} already in use (stale llama-server?); kill it or set "
                               "LOCALGEN_DIRECTOR_PORT")
@@ -86,10 +85,12 @@ class Director(Engine):
             pass
         args = [server, "-m", f["model"], "--host", "127.0.0.1", "--port", str(self.port),
                 "-ngl", "99", "-c", str(config.get("director_ctx")), "-np", "1",
-                "--load-mode", "mmap", "--lazy-mode", "on", "--jinja", "--no-webui",
-                "--reasoning-format", "deepseek"]
+                "--jinja", "--no-webui", "--reasoning-format", "deepseek"]
+        args += shlex.split(config.get("director_load_args") or "")
         if f["mmproj"]:
             args += ["--mmproj", f["mmproj"]]
+        if f.get("draft") and config.get("director_draft_type"):
+            args += ["--spec-type", config.get("director_draft_type"), "-md", f["draft"]]
         args += shlex.split(config.get("director_extra_args") or "")
         config.LOGS.mkdir(parents=True, exist_ok=True)
         logf = open(config.LOGS / "director.log", "ab", buffering=0)
@@ -139,11 +140,17 @@ class Director(Engine):
             content.append({"type": "text", "text": label})
             content.append({"type": "image_url", "image_url": {"url": image_data_url(data)}})
         content.append({"type": "text", "text": user_text})
-        body: dict = {
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": content}]
+        body: dict = {"messages": messages}
+        if not reasoning and config.get("director_skip_reasoning_prefill"):
+            messages.append({"role": "assistant", "content": "", "reasoning_content": "Answering directly."})
+            body.update(continue_final_message="content", add_generation_prompt=False)
+        body.update({
             "max_tokens": max_tokens, "temperature": temperature, "top_p": 0.95,
-            "chat_template_kwargs": {"enable_thinking": bool(reasoning)},
-        }
+            # enable_thinking: Qwen-style templates; reasoning_strength: Muse Glimmer (its template defaults to high).
+            "chat_template_kwargs": {"enable_thinking": bool(reasoning),
+                                     "reasoning_strength": "high" if reasoning else "low"},
+        })
         if seed is not None:
             body["seed"] = seed
         if schema:

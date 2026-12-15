@@ -10,8 +10,8 @@ Local generation services for this Mac, exposed as two global stdio MCP servers:
 Both servers also have: `open_gallery`, `get_job`, `list_jobs`, `cancel_job`, `manage_trash`, `service_status`,
 `unload_models`.
 
-The **director** is a local vision LLM (ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF, IQ3_XXS, served by a
-llama.cpp build in `vendor/`). It writes prompts (`generate_prompts`) and looks at images (`analyze_images`). The
+The **director** is a local vision LLM (`unsloth/Qwen4-35B-A3B-GGUF`, UD-Q4_K_XL, served by a llama.cpp build in
+`vendor/`). It writes prompts (`generate_prompts`) and looks at images (`analyze_images`). The
 prompting rules it follows come from the hero-battles art and sound runs: see `localgen/image/prompts.py` and
 `localgen/sound/prompts.py`.
 
@@ -23,7 +23,7 @@ Claude session ──stdio──> localgen-sound-mcp ─┼─ unix socket .run/
                                               │                                  ├─ jobs (lanes: gen, director)
 browser ──http://127.0.0.1:8740 (gallery) ────┘                                  ├─ libraries (SQLite + files)
                                                                                  └─ engines (memory budget, LRU):
-   director    llama-server   vendor/llama.cpp            ~52 GB
+   director    llama-server   vendor/llama.cpp            ~36 GB
    qwen-image  workers/qwen_image_worker.py  (Unsloth Studio env)     ~64 GB
    sa3         workers/sa3_worker.py         (~/.venvs/sa3-mlx)       ~11 GB
    moss-sfx    workers/moss_sfx_worker.py    (~/.venvs/moss-sfx)      ~12 GB   (legacy, model="moss")
@@ -37,10 +37,12 @@ browser ──http://127.0.0.1:8740 (gallery) ────┘                   
 - Each engine runs as a separate process in its model family's own env. Engines load on demand. One that is idle
   for 20 minutes is stopped. When starting another engine would exceed the 104 GB budget, or the OS reports less
   free memory than its estimate plus 12 GB headroom, the least recently used idle engine is stopped first.
-- The director and qwen-image never share memory (`exclusive_engines`): starting one stops the other, waiting for it
-  to finish if it's busy. A brief-to-image request therefore costs a director load (~5-20 s) plus a pipeline load
-  (~25 s). Running both at once (director ~50 GB wired + its mmapped shard, qwen-image up to ~65 GB with a reference
-  image) exhausted swap and panicked the Mac twice on 2026-10-11.
+- The director (~26-34 GB) and qwen-image (up to ~65 GB with a reference image) stay loaded together, so a
+  brief-to-image request doesn't reload either. Tested on a 128 GB Mac: a render with a reference image while the
+  director wrote another prompt kept >= 35% memory free with no swap growth. With a bigger director, list engines
+  that must never share memory in `exclusive_engines` (e.g. `director,qwen-image`): starting one then stops the
+  other. A ~52 GB director next to a rendering Qwen-Image worker exhausted swap and panicked the Mac twice on
+  2026-10-11.
 - Memory guard: if system free memory (`kern.memorystatus_level`) stays under `memory_guard_free_percent` (6%) for
   a few seconds, the largest running engine is killed. Its job fails, but the machine stays up.
 - Long calls (`generate_*`, `analyze_*`, `generate_prompts`) wait up to `wait_seconds`. If the job is still running
@@ -193,17 +195,69 @@ The generator page (`/generate` on the gallery, `/` on the public port) has two 
 - The director can't hear audio. `analyze_sounds mode=select` ranks takes from measurements and transcripts only,
   so listen (`play_sounds` or the gallery) before shipping.
 
+## Director model
+
+Default: **Qwen4-35B-A3B** (Apache-2.0; MoE with 256 experts, 8 active, ~3B active parameters; vision), GGUF
+UD-Q4_K_XL from `unsloth/Qwen4-35B-A3B-GGUF`:
+
+```sh
+hf download unsloth/Qwen4-35B-A3B-GGUF --include "UD-Q4_K_XL/*" --include "mmproj-BF16.gguf"
+```
+
+Compared on an M4 Max (128 GB) with the director's real prompt-writing request (system prompt + JSON schema), plus
+renders of each model's prompts:
+
+| Director | Runtime | Text prompt | With a reference image | Resident | Next to Qwen-Image |
+|---|---|---|---|---|---|
+| **Qwen4-35B-A3B, UD-Q4_K_XL** | llama.cpp | **~5 s** (~70 tok/s) | **~8.5 s** | 26-34 GB | yes, >= 35% free |
+| Qwen4-35B-A3B, MLX 4-bit | mlx-vlm | ~6 s (~62 tok/s) | ~9.7 s | ~35 GB | not tested |
+| Muse Glimmer 30B, UD-Q4_K_XL + DFlash | llama.cpp | ~13 s (~24 tok/s) | ~21 s | ~22 GB | yes, >= 54% free |
+| Qwen3.8-Flash-Next GSQ-RCO, IQ3_XXS | llama.cpp | ~6-8 s | ~10 s | ~52 GB | no (`exclusive_engines`) |
+
+Notes from the comparison:
+- Speculative decoding slowed Qwen4-35B-A3B down (DFlash -10%, MTP on MLX -20%); with 3B active parameters each
+  token is already cheap. It helps dense models: Glimmer's DFlash drafter gave ~15%.
+- MLX can't combine JSON-schema output with speculative decoding, and would need its own engine; the GGUF runs in the
+  existing llama.cpp director.
+- In renders, Qwen4 followed briefs most closely (braids, a real "friendly mascot"); Glimmer copied a reference
+  image's style most literally.
+
+Other models are config only. Settings: `director_repo`, `director_quant` (a `<quant>/` folder or a top-level file
+containing the name), `director_mmproj` (vision projector glob), `director_draft` + `director_draft_type`
+(speculative decoding), `director_skip_reasoning_prefill` (for models that reason whatever the template says),
+`director_load_args` (extra llama-server flags), `director_gb` (memory estimate). For example, Muse Glimmer:
+
+```json
+{
+  "director_repo": "unsloth/Muse-Glimmer-30B-GGUF",
+  "director_quant": "UD-Q4_K_XL",
+  "director_mmproj": "mmproj-Muse-Glimmer-30B-BF16.gguf",
+  "director_draft": "dflash-kquant.gguf",
+  "director_skip_reasoning_prefill": true,
+  "director_gb": 26
+}
+```
+
+or Qwen3.8-Flash-Next GSQ-RCO (needs lazy loading, and is too big to share memory with Qwen-Image):
+
+```json
+{
+  "director_repo": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF",
+  "director_quant": "IQ3_XXS",
+  "director_load_args": "--load-mode mmap --lazy-mode on",
+  "director_gb": 52,
+  "exclusive_engines": "director,qwen-image"
+}
+```
+
 ## Config
 
 Settings are `LOCALGEN_*` environment variables or `config.json` in this folder; the keys are listed in
 `localgen/config.py`. Common ones: `memory_budget_gb`, `exclusive_engines`, `memory_headroom_gb`, `memory_guard_free_percent`,
-`idle_unload_minutes`, `sa3_python`, `sa3_src`, `director_quant` (`IQ3_XXS`, or
-`IQ3_S` if you download it), `director_ctx`, `gallery_port`, and the worker interpreter paths.
+`idle_unload_minutes`, `sa3_python`, `sa3_src`, `director_ctx`, `gallery_port`, and the worker interpreter paths.
+The director model is all config (see "Director model" above).
 `extra_image_models` adds your own Qwen-Image 2.1 fine-tunes next to base / turbo; `webui_default_model` picks the one
 preselected on the generator page.
-
-Overlays are ready-made `config.json` files: link one in with `ln -s overlays/<name>/config.json config.json`.
-[`overlays/uncensored/`](overlays/uncensored/) swaps in an abliterated director and adds an uncensored image model.
 
 Logs are in `.logs/`: `daemon.log`, `director.log`, and `worker-*.log`.
 

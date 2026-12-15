@@ -23,10 +23,12 @@ LIBRARIES = {
 DEFAULTS: dict = {
     # Unified memory the daemon may hand to resident models (GB). Engines are evicted LRU to stay under it.
     "memory_budget_gb": 104,
-    # Engines that never share memory: loading one first stops the others (waiting for a busy one to finish). The
-    # director (~50 GB of wired Metal buffers) next to a rendering Qwen-Image worker exhausted swap and panicked the
-    # Mac (watchdog timeout) twice on 2026-10-11. Comma-separated; empty disables.
-    "exclusive_engines": "director,qwen-image",
+    # Engines that never share memory: loading one first stops the others (waiting for a busy one to finish).
+    # Comma-separated; empty disables. The default director (Qwen4-35B-A3B, ~26-34 GB) and Qwen-Image (up to ~65 GB)
+    # fit together on a 128 GB Mac (tested: >= 35% free, no swap growth). With a bigger director set
+    # "director,qwen-image": a ~52 GB director next to a rendering Qwen-Image worker exhausted swap and panicked the
+    # Mac (watchdog timeout) twice on 2026-10-11.
+    "exclusive_engines": "",
     # Before starting an engine, idle engines are also evicted until the OS reports at least its estimate plus this
     # much free (kern.memorystatus_level), whatever the budget arithmetic says.
     "memory_headroom_gb": 12,
@@ -48,8 +50,25 @@ DEFAULTS: dict = {
     "sa3_src": str(Path.home() / ".cache/sa3-mlx-src"),
     # Director (llama.cpp server).
     "llama_server": str(ROOT / "vendor/llama.cpp/build/bin/llama-server"),
-    "director_repo": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF",
-    "director_quant": "IQ3_XXS",
+    # Qwen4-35B-A3B (Apache-2.0, MoE: 256 experts, 8 active, ~3B active params, vision). On an M4 Max: ~70 tok/s,
+    # ~5 s per image prompt (vision included). Tested alternatives (see README): Muse Glimmer 30B (dense, ~13 s),
+    # the same model on MLX (~6 s), Qwen3.8-Flash-Next GSQ-RCO (~10 s, ~52 GB).
+    "director_repo": "unsloth/Qwen4-35B-A3B-GGUF",
+    "director_quant": "UD-Q4_K_XL",  # GGUF in a <quant>/ folder, or a top-level file whose name contains it
+    "director_mmproj": "mmproj-BF16.gguf",  # vision projector glob in director_repo ("" = none)
+    # Speculative decoding: drafter file glob in director_repo and its --spec-type ("" = off). Off by default:
+    # Qwen4-35B-A3B's DFlash drafter made it ~10% slower (3B active params are already cheap per token). Worth it on
+    # dense models, e.g. Muse Glimmer 30B: "dflash-kquant.gguf", ~15% faster.
+    "director_draft": "",
+    "director_draft_type": "draft-dflash",
+    # For models that reason before every answer whatever the template says (Muse Glimmer): when a call doesn't ask
+    # for reasoning, pre-fill an empty reasoning block and continue from the answer. Qwen models honour
+    # enable_thinking=false, so it stays off.
+    "director_skip_reasoning_prefill": False,
+    # Extra llama-server load flags. The Qwen3.8-Flash-Next GSQ-RCO quants want "--load-mode mmap --lazy-mode on"
+    # (keeps their 29 GB n-gram shard on disk); on other models they slow prompt processing ~2.5x.
+    "director_load_args": "",
+    "director_gb": 36.0,  # resident memory estimate used for eviction (model + mmproj + drafter + KV cache)
     "director_port": 8739,
     "director_ctx": 32768,
     "director_extra_args": "",
@@ -221,15 +240,17 @@ def director_files() -> dict:
     repo = get("director_repo")
     quant = get("director_quant")
     return {
-        "model": hub_file(repo, f"{quant}/*-00001-of-*.gguf") or hub_file(repo, f"{quant}/*.gguf"),
-        "mmproj": hub_file(repo, "mmproj-*.gguf"),
+        "model": (hub_file(repo, f"{quant}/*-00001-of-*.gguf") or hub_file(repo, f"{quant}/*.gguf")
+                  or hub_file(repo, f"*-{quant}-00001-of-*.gguf") or hub_file(repo, f"*-{quant}.gguf")),
+        "mmproj": hub_file(repo, get("director_mmproj")) if get("director_mmproj") else None,
+        "draft": hub_file(repo, get("director_draft")) if get("director_draft") else None,
     }
 
 
 # ---------------------------------------------------------------- resident-memory estimates (GB) for eviction
 
 ENGINE_GB = {
-    "director": 52.0,      # IQ3_XXS shard 1 (47 GB) + mmproj + KV; the 29 GB n-gram shard stays mmapped
+    "director": float(get("director_gb")),  # set with director_gb (it depends on the model and quant)
     # Text encoder bf16 (17.5) + bf16 transformer (~14) + VAE + activations. Measured phys_footprint at 832x1216:
     # 42 GB with a plain prompt, 65 GB with one reference image (more with several); MPS keeps most of it cached.
     "qwen-image": 64.0,

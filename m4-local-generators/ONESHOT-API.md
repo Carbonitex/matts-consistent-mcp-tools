@@ -257,8 +257,8 @@ What the new fields mean:
     its DiTs, decoders and T5Gemma; the moss-voice worker reports which checkpoint is resident.
 - `lanes.<lane>`: `busy` is true when a job is running on the lane. `queue_length` counts the jobs waiting behind it.
 - `oneshot.accepting`: false means a submit would get `429` or `503` right now.
-- `director` is the prompt-writing LLM, about 52 GB. It's exclusive with `qwen-image`: starting either one stops the
-  other.
+- `director` is the prompt-writing LLM, about 36 GB with the default model. By default it stays loaded next to
+  `qwen-image`; if `exclusive_engines` lists both, starting either one stops the other.
 
 ## Unload: `POST /v1/unload`
 
