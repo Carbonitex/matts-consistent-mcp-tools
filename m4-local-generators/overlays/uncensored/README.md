@@ -21,6 +21,6 @@ launchctl kickstart -k gui/$(id -u)/com.carbonitex.localgen   # or however you r
 Download the weights:
 
 ```sh
-hf download SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF --include "IQ3_XXS/*" "mmproj-*"
+hf download SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF --include "IQ3_XXS/*" --include "mmproj-*"
 hf download abenzerps/Qwen-Image-2.1-Uncensored-GGUF --include "qwen-image-2.1-UC-Q8_0.gguf"
 ```
