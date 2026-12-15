@@ -1,0 +1,28 @@
+[project]
+name = "localgen"
+version = "0.1.0"
+description = "Local generator services (Qwen-Image 2.1, MOSS audio) behind stdio MCP servers, with a shared model daemon and a local director LLM."
+requires-python = ">=3.12"
+dependencies = [
+    "mcp>=1.12",
+    "httpx>=0.27",
+    "pillow>=10",
+    "numpy>=1.26",
+    "soundfile>=0.12",
+    "pyloudnorm>=0.1.1",
+    "sqlcipher3>=0.6",
+    "cryptography>=43",
+]
+
+[project.scripts]
+localgen-daemon = "localgen.daemon:main"
+localgen-image-mcp = "localgen.image.mcp_server:main"
+localgen-sound-mcp = "localgen.sound.mcp_server:main"
+localgen-admin = "localgen.admin:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["localgen"]

@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "image-gen": {
+      "command": "/path/to/m4-local-generators/.venv/bin/localgen-image-mcp",
+      "args": []
+    },
+    "moss-audio": {
+      "command": "/path/to/m4-local-generators/.venv/bin/localgen-sound-mcp",
+      "args": []
+    }
+  }
+}

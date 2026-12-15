@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+.ruff_cache/
+.logs/
+.run/
+vendor/
+.secrets/
+image-generator/
+sound-generator/
+music-generator/
+*.bak-*
+.DS_Store
+/config.json

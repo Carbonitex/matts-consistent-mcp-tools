@@ -1,0 +1,15 @@
+{
+  "director_repo": "SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF",
+  "extra_image_models": {
+    "uncensored": {
+      "repo": "abenzerps/Qwen-Image-2.1-Uncensored-GGUF",
+      "pattern": "qwen-image-2.1-UC-*.gguf",
+      "steps": 40,
+      "label": "uncensored · 40 steps · ~3-4 min",
+      "about": "Qwen-Image-2.1 Uncensored fine-tune (40 steps), no content filtering."
+    }
+  },
+  "webui_default_model": "uncensored",
+  "public_api_host": "0.0.0.0",
+  "remote_api_allow": "10.77.0.0/24"
+}
