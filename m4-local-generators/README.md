@@ -1,4 +1,6 @@
-# local-generators
+# m4-local-generators
+
+**Setting it up: [INSTALL.md](INSTALL.md)** (every step and download, in order).
 
 Local generation services for this Mac, exposed as two global stdio MCP servers:
 
@@ -30,7 +32,7 @@ browser ──http://127.0.0.1:8740 (gallery) ────┘                   
    moss-voice  workers/moss_voice_worker.py  (~/.venvs/moss-voice)    ~22 GB
 ```
 
-- The daemon runs as a launchd agent, `~/Library/LaunchAgents/com.carbonitex.localgen.plist`. It starts at login
+- The daemon runs as a launchd agent, `~/Library/LaunchAgents/localgen.plist` (INSTALL.md step 7). It starts at login
   and is always restarted, so the gallery URL always works. It logs to `~/Library/Logs/localgen.log` and
   `.logs/daemon.log`. If the agent isn't loaded, the MCP servers start a daemon themselves on first use. One daemon
   serves every session, so models load once, and a batch keeps running when the session that started it closes.
@@ -306,8 +308,8 @@ claude mcp add -s user moss-audio -- /path/to/m4-local-generators/.venv/bin/loca
 # rebuild llama.cpp (the director's qwen4exp architecture needs a recent build)
 cd vendor/llama.cpp && git pull && cmake --build build --target llama-server
 # reload after editing code (launchd restarts it within ~10 s)
-launchctl kickstart -k gui/$(id -u)/com.carbonitex.localgen
+launchctl kickstart -k gui/$(id -u)/localgen
 # stop / start the agent
-launchctl bootout gui/$(id -u)/com.carbonitex.localgen
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.carbonitex.localgen.plist
+launchctl bootout gui/$(id -u)/localgen
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/localgen.plist
 ```

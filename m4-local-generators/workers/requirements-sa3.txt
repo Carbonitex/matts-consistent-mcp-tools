@@ -1,0 +1,8 @@
+# Stable Audio 3 (MLX) worker env. See INSTALL.md. Python 3.11.
+mlx>=0.32.5
+numpy>=2.4
+scipy>=1.17
+sentencepiece>=0.2.3
+soundfile>=0.14
+pyloudnorm>=0.2
+huggingface_hub>=2.5

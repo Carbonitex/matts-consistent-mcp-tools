@@ -1,0 +1,15 @@
+# MOSS-SoundEffect-v2 worker env (legacy SFX, model="moss"; optional). See INSTALL.md. Python 3.12.
+# Imports the MOSS-TTS source from ~/.cache/moss-tts-src (LOCALGEN_MOSS_SRC).
+torch==2.9.0
+torchaudio==2.9.0
+transformers==4.57.1
+einops>=0.8
+safetensors>=0.7
+descript-audiotools>=0.7.2
+torch-stoi>=0.2.3
+librosa>=0.11
+scipy>=1.17
+soundfile>=0.13
+pyloudnorm>=0.2
+huggingface_hub>=0.36,<1
+numpy<2

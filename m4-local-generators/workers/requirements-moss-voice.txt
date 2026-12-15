@@ -1,0 +1,16 @@
+# MOSS voice worker env (VoiceGenerator + MOSS-TTS-v1.5 + faster-whisper checks). See INSTALL.md. Python 3.12.
+# Also: uv pip install -e ~/.cache/moss-tts-src   (the OpenMOSS/MOSS-TTS repo)
+torch==2.9.1
+torchaudio==2.9.1
+transformers==5.0.0
+accelerate>=1.15
+einops>=0.8
+safetensors>=0.6
+tiktoken>=0.12
+librosa>=0.11
+scipy>=1.16
+soundfile>=0.14
+pyloudnorm>=0.2
+faster-whisper>=1.2
+huggingface_hub>=1.33
+numpy>=2.1
