@@ -38,8 +38,11 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", stream
 DTYPE = torch.bfloat16
 DEVICE = "mps" if torch.backends.mps.is_available() else "cpu"
 DEQUANTIZE = os.environ.get("LOCALGEN_IMAGE_DEQUANTIZE", "1") != "0"
+# false: drop the 17.5 GB text encoder once denoising starts, reload it for the next job (small-memory Macs).
+TE_RESIDENT = os.environ.get("LOCALGEN_IMAGE_TE_RESIDENT", "1") != "0"
+COND_RES = int(os.environ.get("LOCALGEN_IMAGE_CONDITION_RESOLUTION", "1024"))  # max side for reference images
 
-state: dict = {"pipe": None, "base": None, "gguf": None, "variant": None, "schedulers": {}}
+state: dict = {"pipe": None, "base": None, "gguf": None, "variant": None, "schedulers": {}, "te_cls": None}
 
 
 def _shims() -> None:
@@ -77,6 +80,21 @@ def _load_transformer(gguf: str, base: str):
         tr.is_quantized = False
         tr.to(DTYPE)
         log.info("dequantized to %s in %.1fs", DTYPE, time.time() - t1)
+    else:
+        # Keep the Linear weights quantized (small-memory Macs), but expand the non-Linear GGUFParameters (norm
+        # weights stored as raw BF16 bytes in some GGUFs) or their shapes don't match (4096 values as 8192 bytes).
+        from diffusers.quantizers.gguf.utils import GGUFLinear, GGUFParameter, dequantize_gguf_tensor
+
+        n = 0
+        for mod in tr.modules():
+            if isinstance(mod, GGUFLinear):
+                continue
+            for pname, param in list(mod.named_parameters(recurse=False)):
+                if isinstance(param, GGUFParameter):
+                    mod._parameters[pname] = torch.nn.Parameter(dequantize_gguf_tensor(param).to(DTYPE),
+                                                                requires_grad=False)
+                    n += 1
+        log.info("kept quantized; expanded %d non-Linear tensors", n)
     return tr
 
 
@@ -86,9 +104,34 @@ def _free() -> None:
         torch.mps.empty_cache()
 
 
+def _drop_text_encoder_hook(module, args, kwargs):
+    """Transformer forward pre-hook: the prompt is encoded by now, so free the text encoder before denoising."""
+    pipe = state["pipe"]
+    if pipe is not None and pipe.text_encoder is not None:
+        pipe.text_encoder = None
+        _free()
+        log.info("text encoder dropped for denoising")
+
+
+def _install_te_drop(pipe) -> None:
+    if not TE_RESIDENT:
+        state["te_cls"] = state["te_cls"] or type(pipe.text_encoder)
+        pipe.transformer.register_forward_pre_hook(_drop_text_encoder_hook, with_kwargs=True)
+
+
+def _ensure_text_encoder(pipe, base: str, ch: Channel) -> None:
+    if pipe.text_encoder is None:
+        ch.progress(stage="loading", detail="text encoder")
+        t0 = time.time()
+        pipe.text_encoder = state["te_cls"].from_pretrained(base, subfolder="text_encoder", torch_dtype=DTYPE,
+                                                            local_files_only=True).to(DEVICE)
+        log.info("text encoder reloaded in %.1fs", time.time() - t0)
+
+
 def ensure(variant: str, gguf: str, base: str, ch: Channel) -> object:
     pipe = state["pipe"]
     if pipe is not None and state["base"] == base and state["gguf"] == gguf:
+        _ensure_text_encoder(pipe, base, ch)
         return pipe
     if pipe is None or state["base"] != base:
         state["pipe"] = None
@@ -102,12 +145,15 @@ def ensure(variant: str, gguf: str, base: str, ch: Channel) -> object:
         pipe.to(DEVICE)
         pipe.set_progress_bar_config(disable=True)
         state["schedulers"] = {"default": pipe.scheduler}
-        log.info("pipeline loaded in %.1fs", time.time() - t0)
+        log.info("pipeline loaded in %.1fs (dequantize=%s, text encoder resident=%s)", time.time() - t0,
+                 DEQUANTIZE, TE_RESIDENT)
     else:
         ch.progress(stage="loading", detail=f"swapping transformer -> {variant}")
         pipe.transformer = None
         _free()
         pipe.transformer = _load_transformer(gguf, base).to(DEVICE)
+        _ensure_text_encoder(pipe, base, ch)
+    _install_te_drop(pipe)
     state.update(pipe=pipe, base=base, gguf=gguf, variant=variant)
     ch.loaded({"variant": variant, "transformer": Path(gguf).name})
     return pipe
@@ -154,7 +200,7 @@ def op_generate(msg: dict, ch: Channel) -> dict:
             im.load()
             conds.append(im.convert("RGBA"))
         kwargs["image"] = conds
-        kwargs["output_resolution"] = max(512, min(1024, max(w, h)))
+        kwargs["output_resolution"] = max(512, min(COND_RES, max(w, h)))
     ch.progress(stage="denoising", step=0, total=steps)
     t0 = time.time()
     img = pipe(**kwargs).images[0]
@@ -175,7 +221,8 @@ def op_generate(msg: dict, ch: Channel) -> dict:
 
 
 def op_status(msg: dict, ch: Channel) -> dict:
-    return {"variant": state["variant"], "gguf": state["gguf"], "device": DEVICE}
+    return {"variant": state["variant"], "gguf": state["gguf"], "device": DEVICE, "dequantize": DEQUANTIZE,
+            "text_encoder_resident": TE_RESIDENT, "condition_resolution": COND_RES}
 
 
 if __name__ == "__main__":

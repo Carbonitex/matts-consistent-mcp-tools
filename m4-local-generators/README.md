@@ -157,7 +157,8 @@ The generator page (`/generate` on the gallery, `/` on the public port) has two 
   short side ≥768, then resized and cropped to the requested `width`/`height`. Pass `max_megapixels` or
   `render_width`/`render_height` for more detail.
 - The worker expands each GGUF transformer to plain bf16 on load. diffusers' GGUF layers otherwise dequantize on
-  every forward pass, which made Q8 turbo ~3× slower. Set `LOCALGEN_IMAGE_DEQUANTIZE=0` to keep them quantized.
+  every forward pass, which made Q8 turbo ~3× slower. Set `image_dequantize: false` (or `LOCALGEN_IMAGE_DEQUANTIZE=0`)
+  to keep them quantized; the small memory tier does.
 - `alpha=true` generates true RGBA, and Qwen's recommended RGBA phrasing is added to the prompt automatically. The
   post-processing ported from hero-battles cleans up the alpha, trims white "card" bars, and makes tileable textures
   seamless.
@@ -194,6 +195,40 @@ The generator page (`/generate` on the gallery, `/` on the public port) has two 
   `effort` with `voice_ref="voice.id"`. TTS clones that take.
 - The director can't hear audio. `analyze_sounds mode=select` ranks takes from measurements and transcripts only,
   so listen (`play_sounds` or the gallery) before shipping.
+
+## Memory tiers (32 GB Macs and up)
+
+The daemon picks a tier from installed RAM at start-up (`memory_tier: "auto"`). A tier only changes defaults; anything
+in `config.json` / `LOCALGEN_*` still wins.
+
+| | small (< 48 GB, e.g. 32 GB) | medium (< 96 GB, e.g. 64 GB) | large (128 GB) |
+|---|---|---|---|
+| Memory budget | RAM − 8 GB | RAM − 12 GB | RAM − 24 GB |
+| Director next to Qwen-Image | no, they take turns | no, they take turns | yes |
+| Image transformer | Q4_K_M, kept quantized | bf16 | bf16 |
+| Text encoder (17.5 GB) | loaded only while encoding the prompt | always loaded | always loaded |
+| `base` requests | rendered with **turbo** (noted in the result) | base | base |
+| Render size cap | 0.6 MP default, 0.75 max | 1.0 / 2.0 | 1.0 / 2.0 |
+| Reference images resized to | 512 px | 1024 px | 1024 px |
+| Director | Qwen4-35B-A3B UD-IQ3_XXS, Engram on SSD | UD-Q4_K_XL, Engram on SSD | UD-Q4_K_XL |
+
+Measured with the small tier forced on a 128 GB Mac (`memory_ram_gb: 32`): the image worker peaks at ~23 GB with a
+plain prompt and ~25 GB with a reference image (vs 42 / 65 GB on the large tier), while the prompt is encoded; a
+768x768 turbo render takes ~45-50 s. That's a simulation: on a real 32 GB Mac the peak competes with macOS and your
+apps, so close heavy apps while rendering.
+
+Downloads for a 32 GB Mac:
+
+```sh
+hf download unsloth/Qwen-Image-2.1 --exclude "transformer/*.safetensors"   # text encoder, VAE, configs
+hf download unsloth/Qwen-Image-2.1-Turbo-GGUF --include "qwen-image-2.1-turbo-Q4_K_M.gguf"
+hf download unsloth/Qwen4-35B-A3B-GGUF --include "UD-IQ3_XXS/*" --include "mmproj-BF16.gguf"
+```
+
+Settings behind the tiers: `memory_tier`, `memory_ram_gb` (plan for less RAM than the Mac has), `memory_budget_gb`,
+`exclusive_engines`, `image_dequantize`, `image_text_encoder_resident`, `image_quant`, `image_force_turbo`,
+`image_max_megapixels`, `image_megapixels_cap`, `image_condition_resolution`, `qwen_image_gb`, `director_quant`,
+`director_load_args`, `director_gb`, `director_ctx`.
 
 ## Director model
 

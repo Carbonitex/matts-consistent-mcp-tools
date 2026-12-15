@@ -21,8 +21,14 @@ LIBRARIES = {
 }
 
 DEFAULTS: dict = {
-    # Unified memory the daemon may hand to resident models (GB). Engines are evicted LRU to stay under it.
-    "memory_budget_gb": 104,
+    # Memory tier: "auto" picks from installed RAM (< 48 GB: small, < 96 GB: medium, else large); or force one.
+    # A tier only changes defaults (see TIERS below); anything set in config.json / LOCALGEN_* still wins.
+    "memory_tier": "auto",
+    # RAM to plan for (GB); 0 = what this Mac has. Set lower to cap localgen, or to try a smaller tier's limits.
+    "memory_ram_gb": 0,
+    # Unified memory the daemon may hand to resident models (GB); 0 = RAM minus the tier's reserve
+    # (128 GB -> 104, 64 GB -> 52, 32 GB -> 24). Engines are evicted LRU to stay under it.
+    "memory_budget_gb": 0,
     # Engines that never share memory: loading one first stops the others (waiting for a busy one to finish).
     # Comma-separated; empty disables. The default director (Qwen4-35B-A3B, ~26-34 GB) and Qwen-Image (up to ~65 GB)
     # fit together on a 128 GB Mac (tested: >= 35% free, no swap growth). With a bigger director set
@@ -102,7 +108,54 @@ DEFAULTS: dict = {
     "extra_image_models": {},
     # Model preselected on the generator web page.
     "webui_default_model": "base",
+    # ---- Qwen-Image memory settings (the small tier changes these)
+    # Expand the GGUF transformer to bf16 once (~14 GB, ~3x faster per step) instead of keeping it quantized.
+    "image_dequantize": True,
+    # Keep the 17.5 GB text encoder loaded between jobs. false: it is dropped when denoising starts and reloaded
+    # (a few seconds from disk) at the start of the next job.
+    "image_text_encoder_resident": True,
+    # Transformer quant to load, e.g. "Q4_K_M" (file qwen-image-2.1[-turbo]-Q4_K_M.gguf); "" = the downloaded one.
+    "image_quant": "",
+    # Render "base" requests with turbo instead (8 steps instead of 40), noted in the result.
+    "image_force_turbo": False,
+    "image_max_megapixels": 1.0,       # default render size cap
+    "image_megapixels_cap": 2.0,       # hard cap on requested max_megapixels
+    "image_condition_resolution": 1024,  # max side reference images are resized to (activations grow with it)
+    "qwen_image_gb": 64.0,             # resident memory estimate for the Qwen-Image worker
 }
+
+# Per-tier defaults, applied under config.json / LOCALGEN_*. "large" is the plain DEFAULTS above.
+TIERS: dict[str, dict] = {
+    # 32 GB Macs. Never more than one big model at a time; quantized Q4 transformer (~4 GB) with turbo's 8 steps to
+    # make up for quantized steps being ~3x slower; text encoder only while encoding; smaller renders; the 3-bit
+    # director with its Engram table left on SSD.
+    "small": {
+        "memory_reserve_gb": 8,
+        "exclusive_engines": "director,qwen-image",
+        "image_dequantize": False, "image_text_encoder_resident": False, "image_quant": "Q4_K_M",
+        "image_force_turbo": True, "image_max_megapixels": 0.6, "image_megapixels_cap": 0.75,
+        "image_condition_resolution": 512, "qwen_image_gb": 18.0,
+        "director_quant": "UD-IQ3_XXS", "director_load_args": "--load-mode mmap --lazy-mode on",
+        "director_gb": 18.0, "director_ctx": 16384,
+    },
+    # 64 GB Macs: the full-speed image pipeline, but the director and Qwen-Image take turns.
+    "medium": {
+        "memory_reserve_gb": 12,
+        "exclusive_engines": "director,qwen-image",
+        "director_load_args": "--load-mode mmap --lazy-mode on", "director_gb": 30.0, "qwen_image_gb": 48.0,
+    },
+    "large": {"memory_reserve_gb": 24},
+}
+
+
+def total_ram_gb() -> float:
+    forced = os.environ.get("LOCALGEN_MEMORY_RAM_GB") or _file_config().get("memory_ram_gb")
+    if forced and float(forced) > 0:
+        return float(forced)
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+    except (ValueError, OSError):
+        return 128.0
 
 
 def _file_config() -> dict:
@@ -115,10 +168,21 @@ def _file_config() -> dict:
     return {}
 
 
+def tier() -> str:
+    t = str(os.environ.get("LOCALGEN_MEMORY_TIER") or _file_config().get("memory_tier") or "auto").lower()
+    if t in TIERS:
+        return t
+    ram = total_ram_gb()
+    return "small" if ram < 48 else "medium" if ram < 96 else "large"
+
+
 def get(key: str):
     env = os.environ.get("LOCALGEN_" + key.upper())
     base = DEFAULTS[key]
-    val = env if env is not None else _file_config().get(key, base)
+    default = TIERS[tier()].get(key, base) if key != "memory_tier" else base
+    val = env if env is not None else _file_config().get(key, default)
+    if key == "memory_budget_gb" and not float(val):
+        return int(round(total_ram_gb() - TIERS[tier()]["memory_reserve_gb"]))
     if isinstance(base, bool):
         return str(val).lower() in ("1", "true", "yes", "on")
     if isinstance(base, int) and not isinstance(val, int):
@@ -137,12 +201,38 @@ def snapshot(repo: str) -> Path | None:
     return snaps[-1] if snaps else None
 
 
+def snapshots(repo: str) -> list[Path]:
+    """All local snapshot dirs of an HF repo, newest first (a file downloaded after the repo was updated lands in a
+    new snapshot, while earlier files stay in the old one)."""
+    d = HUB / ("models--" + repo.replace("/", "--")) / "snapshots"
+    return sorted(d.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True) if d.is_dir() else []
+
+
+def _hub_hits(repo: str, pattern: str) -> list[str]:
+    seen, hits = set(), []
+    for snap in snapshots(repo):
+        for f in sorted(glob.glob(str(snap / pattern))):
+            rel = os.path.relpath(f, snap)
+            if rel not in seen:
+                seen.add(rel)
+                hits.append(f)
+    return hits
+
+
 def hub_file(repo: str, pattern: str) -> str | None:
-    snap = snapshot(repo)
-    if not snap:
-        return None
-    hits = sorted(glob.glob(str(snap / pattern)))
+    hits = _hub_hits(repo, pattern)
     return hits[0] if hits else None
+
+
+# Best first: when several quants of a model are downloaded and none is configured, use the best one.
+QUANT_RANK = ["BF16", "F16", "Q8_0", "Q6_K_XL", "Q6_K", "Q5_K_M", "Q5_K_S", "Q4_K_M", "Q4_K_S", "Q3_K_XL", "Q3_K_M",
+              "Q3_K_S", "Q2_K"]
+
+
+def best_quant_file(repo: str, pattern: str) -> str | None:
+    hits = _hub_hits(repo, pattern)
+    rank = lambda f: next((i for i, q in enumerate(QUANT_RANK) if f"-{q}." in Path(f).name), len(QUANT_RANK))
+    return min(hits, key=rank) if hits else None
 
 
 # ---------------------------------------------------------------- Qwen-Image 2.1 variants
@@ -191,7 +281,34 @@ IMAGE_MODELS.update(_extra_image_models())
 
 def image_model_file(name: str) -> str | None:
     m = IMAGE_MODELS[name]
-    return hub_file(m["repo"], m["pattern"])
+    quant = get("image_quant")
+    if quant and "*" in m["pattern"]:
+        return hub_file(m["repo"], m["pattern"].replace("*", quant))
+    return best_quant_file(m["repo"], m["pattern"])
+
+
+def image_model_missing(name: str) -> str:
+    """Why image_model_file(name) found nothing, with the download command."""
+    m = IMAGE_MODELS[name]
+    quant = get("image_quant")
+    pattern = m["pattern"].replace("*", quant) if quant and "*" in m["pattern"] else m["pattern"]
+    return f"model {name} is not downloaded: hf download {m['repo']} --include '{pattern}'"
+
+
+def resolve_image_model(name: str) -> tuple[str, str | None]:
+    """The model to actually render with, and a note when it differs from the one asked for."""
+    if name == "base" and get("image_force_turbo"):
+        return "turbo", f"base was rendered with turbo (memory tier {tier()}: image_force_turbo)"
+    return name, None
+
+
+def resolve_megapixels(requested) -> tuple[float, str | None]:
+    """Render size cap: the request (or the tier default), clamped to image_megapixels_cap."""
+    want = float(requested) if requested else float(get("image_max_megapixels"))
+    cap = float(get("image_megapixels_cap"))
+    if want > cap:
+        return cap, f"max_megapixels {want:g} capped at {cap:g} (memory tier {tier()})"
+    return want, None
 
 
 # ---------------------------------------------------------------- sound-effect models (ui / sfx / ambience)
@@ -251,9 +368,9 @@ def director_files() -> dict:
 
 ENGINE_GB = {
     "director": float(get("director_gb")),  # set with director_gb (it depends on the model and quant)
-    # Text encoder bf16 (17.5) + bf16 transformer (~14) + VAE + activations. Measured phys_footprint at 832x1216:
-    # 42 GB with a plain prompt, 65 GB with one reference image (more with several); MPS keeps most of it cached.
-    "qwen-image": 64.0,
+    # Large tier: text encoder bf16 (17.5) + bf16 transformer (~14) + VAE + activations. Measured phys_footprint at
+    # 832x1216: 42 GB with a plain prompt, 65 GB with one reference image; MPS keeps most of it cached.
+    "qwen-image": float(get("qwen_image_gb")),
     "moss-sfx": 12.0,      # MOSS-SoundEffect-v2 fp32
     "moss-voice": 22.0,    # MOSS-TTS-v1.5 8B bf16 (or VoiceGenerator 1.7B fp32) + faster-whisper
     # Stable Audio 3 MLX, both variants resident (T5Gemma 0.6 + DiTs 0.9/2.9 + SAME-S/L codecs 0.4/3.4 GB):

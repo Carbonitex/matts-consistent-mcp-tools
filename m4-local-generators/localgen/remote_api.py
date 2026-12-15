@@ -575,17 +575,18 @@ class RemoteAPI:
         model = body.get("model") or "turbo"
         if model not in config.IMAGE_MODELS:
             raise ApiError(400, f"model must be one of {', '.join(config.IMAGE_MODELS)}")
+        model, _ = config.resolve_image_model(model)
         gguf = config.image_model_file(model)
         base_dir = config.snapshot(config.QWEN_BASE_REPO)
         if not gguf or not base_dir:
-            raise ApiError(503, f"model {model} is not downloaded on this Mac")
+            raise ApiError(503, config.image_model_missing(model) if not gguf else "base pipeline not downloaded")
         w = _num(body, "width", 64, 4096, integer=True)
         h = _num(body, "height", 64, 4096, integer=True)
         if (w is None) != (h is None):
             raise ApiError(400, "give both width and height, or neither")
         target = (w, h) if w else None
         alpha, tileable = _flag(body, "alpha"), _flag(body, "tileable")
-        max_mp = _num(body, "max_megapixels", 0.25, 1.5, 1.0)
+        max_mp = config.resolve_megapixels(_num(body, "max_megapixels", 0.25, 1.5))[0]
         rw, rh = render_size(target, max_mp)
         seed = _num(body, "seed", 0, 2**31 - 1, integer=True)
         seed = seed if seed is not None else random.randrange(1, 2**31)

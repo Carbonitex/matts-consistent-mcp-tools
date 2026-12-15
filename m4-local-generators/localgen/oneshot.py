@@ -475,8 +475,10 @@ class OneShots:
         images = params.get("images") or []
         if not isinstance(images, list) or len(images) > 10 or not all(isinstance(x, str) for x in images):
             raise OneShotError(400, "images must be a list of at most 10 base64 strings")
-        if not config.image_model_file(model) or not config.snapshot(config.QWEN_BASE_REPO):
-            raise OneShotError(503, f"model {model} is not downloaded on this Mac")
+        resolved, _ = config.resolve_image_model(model)
+        if not config.image_model_file(resolved) or not config.snapshot(config.QWEN_BASE_REPO):
+            raise OneShotError(503, config.image_model_missing(resolved) if not config.image_model_file(resolved)
+                               else "base pipeline not downloaded on this Mac")
         timeout = self._timeout(body)
         self.capacity()
         try:

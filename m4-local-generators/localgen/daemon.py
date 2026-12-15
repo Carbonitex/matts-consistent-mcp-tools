@@ -39,7 +39,12 @@ class Daemon:
         self.engines = {
             "director": Director(config.ENGINE_GB["director"]),
             "qwen-image": WorkerEngine("qwen-image", "qwen_image_python", "qwen_image_worker.py",
-                                       config.ENGINE_GB["qwen-image"]),
+                                       config.ENGINE_GB["qwen-image"],
+                                       env={"LOCALGEN_IMAGE_DEQUANTIZE": "1" if config.get("image_dequantize") else "0",
+                                            "LOCALGEN_IMAGE_TE_RESIDENT":
+                                                "1" if config.get("image_text_encoder_resident") else "0",
+                                            "LOCALGEN_IMAGE_CONDITION_RESOLUTION":
+                                                str(config.get("image_condition_resolution"))}),
             "moss-sfx": WorkerEngine("moss-sfx", "moss_sfx_python", "moss_sfx_worker.py", config.ENGINE_GB["moss-sfx"],
                                      env={**moss_env, "LOCALGEN_MOSS_SRC": config.get("moss_src")}),
             "moss-voice": WorkerEngine("moss-voice", "moss_voice_python", "moss_voice_worker.py",

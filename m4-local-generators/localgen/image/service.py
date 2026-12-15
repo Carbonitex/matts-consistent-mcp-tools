@@ -276,10 +276,11 @@ class ImageService(ServiceBase):
                 raise StoreError(f"{it['id']}: no prompt (pass one, or run generate_prompts first)")
             model = it.get("model") or params.get("model") or spec.get("model") or defaults.get("model") or "base"
             if model not in config.IMAGE_MODELS:
-                raise StoreError(f"unknown model {model!r} (base, turbo)")
+                raise StoreError(f"unknown model {model!r} ({', '.join(config.IMAGE_MODELS)})")
+            model, swap_note = config.resolve_image_model(model)
             gguf = config.image_model_file(model)
             if not gguf:
-                raise StoreError(f"model {model} is not downloaded ({config.IMAGE_MODELS[model]['repo']})")
+                raise StoreError(config.image_model_missing(model))
             refs = it.get("references") if it.get("references") is not None else spec.get("references") or []
             ref_versions = [self.store.resolve(parse_ref(r, project)) for r in refs]
             if len(ref_versions) > 10:
@@ -290,8 +291,8 @@ class ImageService(ServiceBase):
             if tileable:
                 prompt = P.ensure_tile(prompt)
             target = (int(spec["width"]), int(spec["height"])) if spec.get("width") and spec.get("height") else None
-            max_mp = float(it.get("max_megapixels") or params.get("max_megapixels") or defaults.get("max_megapixels")
-                           or 1.0)
+            max_mp, mp_note = config.resolve_megapixels(it.get("max_megapixels") or params.get("max_megapixels")
+                                                         or defaults.get("max_megapixels"))
             if it.get("render_width") and it.get("render_height"):
                 rw, rh = snap(it["render_width"]), snap(it["render_height"])
             else:
@@ -315,7 +316,7 @@ class ImageService(ServiceBase):
                     "target": list(target) if target else None, "render": [rw, rh], "seed": base_seed + k,
                     "steps": m["steps"] if m["sigmas"] else steps, "cfg": cfg, "sigmas": m["sigmas"],
                     "scheduler_overrides": m.get("scheduler_overrides"), "trim": it.get("trim", True),
-                    "select": bool(it.get("select")),
+                    "select": bool(it.get("select")), "notes": [n for n in (swap_note, mp_note) if n],
                 })
         base_dir = config.snapshot(config.QWEN_BASE_REPO)
         if not base_dir:
@@ -355,7 +356,8 @@ class ImageService(ServiceBase):
                         if t["select"]:
                             self.store.upsert(project, t["id"], selected_version=v)
                         results.append({"ref": ver["ref"], "url": ver["url"], "seconds": res["seconds"],
-                                        "seed": t["seed"], "model": t["model"], **res.get("notes", {})})
+                                        "seed": t["seed"], "model": t["model"], **res.get("notes", {}),
+                                        **({"note": "; ".join(t["notes"])} if t["notes"] else {})})
                     except Exception as e:
                         if job.cancel_event.is_set():
                             break
@@ -385,10 +387,11 @@ class ImageService(ServiceBase):
         project = (params.get("project") or "").strip() or None
         model = params.get("model") or "base"
         if model not in config.IMAGE_MODELS:
-            raise StoreError(f"unknown model {model!r} (base, turbo)")
+            raise StoreError(f"unknown model {model!r} ({', '.join(config.IMAGE_MODELS)})")
+        model, _ = config.resolve_image_model(model)
         gguf = config.image_model_file(model)
         if not gguf and not prompt_only:
-            raise StoreError(f"model {model} is not downloaded")
+            raise StoreError(config.image_model_missing(model))
         base_dir = config.snapshot(config.QWEN_BASE_REPO)
         if not base_dir and not prompt_only:
             raise StoreError(f"base pipeline repo {config.QWEN_BASE_REPO} not downloaded")
@@ -411,7 +414,7 @@ class ImageService(ServiceBase):
         alpha, tileable = bool(params.get("alpha")), bool(params.get("tileable"))
         w, h = params.get("width"), params.get("height")
         target = (int(w), int(h)) if w and h else None
-        rw, rh = render_size(target, float(params.get("max_megapixels") or 1.0))
+        rw, rh = render_size(target, config.resolve_megapixels(params.get("max_megapixels"))[0])
         m = config.IMAGE_MODELS[model]
         seed = int(params["seed"]) if params.get("seed") is not None else random.randrange(1, 2**31)
         steps = m["steps"] if m["sigmas"] else int(params.get("steps") or m["steps"])
