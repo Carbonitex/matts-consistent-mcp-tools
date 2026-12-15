@@ -46,7 +46,9 @@ DEFAULTS: dict = {
     # The daemon exits after this many idle minutes with nothing loaded and no jobs (0 = never).
     "daemon_idle_exit_minutes": 180,
     # Python interpreters for the worker processes (each model family lives in its own env).
-    "qwen_image_python": str(Path.home() / ".unsloth/studio/unsloth_studio/bin/python"),
+    # Qwen-Image worker env: uv venv --python 3.13 .venvs/qwen-image && uv pip install --python
+    # .venvs/qwen-image/bin/python -r workers/requirements-qwen-image.txt
+    "qwen_image_python": str(ROOT / ".venvs/qwen-image/bin/python"),
     "moss_sfx_python": str(Path.home() / ".venvs/moss-sfx/bin/python"),
     "moss_voice_python": str(Path.home() / ".venvs/moss-voice/bin/python"),
     "moss_src": str(Path.home() / ".cache/moss-tts-src"),

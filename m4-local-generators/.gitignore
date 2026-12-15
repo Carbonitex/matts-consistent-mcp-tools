@@ -11,3 +11,4 @@ music-generator/
 *.bak-*
 .DS_Store
 /config.json
+.venvs/

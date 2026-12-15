@@ -24,7 +24,7 @@ Claude session ──stdio──> localgen-sound-mcp ─┼─ unix socket .run/
 browser ──http://127.0.0.1:8740 (gallery) ────┘                                  ├─ libraries (SQLite + files)
                                                                                  └─ engines (memory budget, LRU):
    director    llama-server   vendor/llama.cpp            ~36 GB
-   qwen-image  workers/qwen_image_worker.py  (Unsloth Studio env)     ~64 GB
+   qwen-image  workers/qwen_image_worker.py  (.venvs/qwen-image)      ~64 GB
    sa3         workers/sa3_worker.py         (~/.venvs/sa3-mlx)       ~11 GB
    moss-sfx    workers/moss_sfx_worker.py    (~/.venvs/moss-sfx)      ~12 GB   (legacy, model="moss")
    moss-voice  workers/moss_voice_worker.py  (~/.venvs/moss-voice)    ~22 GB
@@ -299,6 +299,8 @@ Logs are in `.logs/`: `daemon.log`, `director.log`, and `worker-*.log`.
 ```sh
 # (re)install / register
 uv venv --python 3.13 && uv pip install -e .
+# Qwen-Image worker env (torch, diffusers >= 0.43, transformers, gguf; ~0.9 GB)
+uv venv --python 3.13 .venvs/qwen-image && uv pip install --python .venvs/qwen-image/bin/python -r workers/requirements-qwen-image.txt
 claude mcp add -s user image-gen  -- /path/to/m4-local-generators/.venv/bin/localgen-image-mcp
 claude mcp add -s user moss-audio -- /path/to/m4-local-generators/.venv/bin/localgen-sound-mcp
 # rebuild llama.cpp (the director's qwen4exp architecture needs a recent build)

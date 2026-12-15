@@ -1,0 +1,13 @@
+# Qwen-Image 2.1 worker environment (Apple Silicon / MPS). Built automatically by the daemon on first use
+# (localgen.workerenv); or by hand: uv venv --python 3.13 .venvs/qwen-image && uv pip install -r this-file
+torch>=2.10
+torchvision>=0.25
+diffusers>=0.43
+transformers>=5.5
+accelerate>=1.14
+gguf>=0.19
+safetensors>=0.8
+sentencepiece>=0.2
+huggingface_hub>=1.33
+pillow>=12
+numpy>=2.5

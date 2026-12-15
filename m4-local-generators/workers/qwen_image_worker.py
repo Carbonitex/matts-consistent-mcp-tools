@@ -1,5 +1,5 @@
-"""Qwen-Image 2.1 worker. Runs inside Unsloth Studio's Python env (diffusers with QwenImage21Pipeline + gguf + torch MPS)
-and reuses Studio's GGUF loading shims, exactly like hero-battles scripts/genart/qwen_image.py.
+"""Qwen-Image 2.1 worker. Runs in its own env (.venvs/qwen-image, from workers/requirements-qwen-image.txt:
+diffusers >= 0.43 with QwenImage21Pipeline, gguf, torch MPS).
 
 The text encoder (Qwen3-VL-8B), VAE and processor load once from the base repo; the GGUF transformer is swapped per
 variant (base / turbo), so switching variants costs one transformer load, not a full pipeline load.
@@ -46,11 +46,7 @@ state: dict = {"pipe": None, "base": None, "gguf": None, "variant": None, "sched
 
 
 def _shims() -> None:
-    from studio.backend.core.inference import diffusion as studio
-
-    studio._register_unregistered_single_file_classes(log)
-    studio._install_gguf_prefix_strip(diffusers.QwenImage21Transformer2DModel, log)
-    studio._install_gguf_dim_restore(log)
+    """GGUF loading needs nothing extra with diffusers >= 0.43 (Qwen-Image 2.1 is a registered single-file class)."""
 
 
 def _load_transformer(gguf: str, base: str):
